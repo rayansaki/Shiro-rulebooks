@@ -380,8 +380,10 @@ export function composeNote(rb, state, start, journal, turn, opts = {}) {
     return [opts.header || '', ...lines].filter(Boolean).join('\n');
 }
 
-export function fmtValue(meter, v) {
-    const r = Math.round(v);
+/** A meter value for display: whole numbers by default; `decimals: 1` keeps one decimal when there is one. */
+export function fmtValue(meter, v, { decimals = 0 } = {}) {
+    const f = 10 ** decimals;
+    const r = Math.round(v * f) / f;
     return meter.min < 0 && r > 0 ? `+${r}` : String(r).replace('-', '−');
 }
 
