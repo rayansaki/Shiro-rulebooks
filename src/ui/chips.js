@@ -9,10 +9,16 @@ const mesEl = (index) => document.querySelector(`#chat .mes[mesid="${index}"]`);
 const labelOf = (rb, id) => rb.meters.find(m => m.id === id)?.label || id;
 const words = (id) => { const s = String(id || '').replace(/_/g, ' ').trim(); return s ? s[0].toUpperCase() + s.slice(1) : id; };
 
+/** A change for a chip: whole numbers from 1 up, one decimal below 1 (so +0.4 doesn't read as +0). */
+function amount(d) {
+    const a = Math.abs(d);
+    if (a >= 1) return String(Math.round(a));
+    return a < 0.05 ? '<0.1' : a.toFixed(1);
+}
+
 function deltaText(rb, deltas, sets = {}) {
     const parts = Object.entries(deltas || {}).filter(([id, d]) => d && !(id in sets)).map(([id, d]) => {
-        const r = Math.round(Math.abs(d));
-        return `${labelOf(rb, id)} ${d > 0 ? '+' : '−'}${r || '<1'}`;
+        return `${labelOf(rb, id)} ${d > 0 ? '+' : '−'}${amount(d)}`;
     });
     for (const [id, v] of Object.entries(sets || {})) parts.push(`${labelOf(rb, id)} → ${Math.round(v)}`);
     return parts.join(', ') || 'no change';
@@ -50,7 +56,7 @@ export function renderChips(index) {
         const chips = snap.events.map((ev, i) => eventChip(rb, ev, i, { editable, revised }));
         for (const [id, d] of Object.entries(snap.fades || {})) {
             // Drift can run either way (towards the meter's fade target); small amounts keep one decimal so they don't read as +0.
-            const amt = Math.abs(d) < 1 ? Math.abs(d).toFixed(1) : Math.round(Math.abs(d));
+            const amt = amount(d);
             chips.push(`<span class="srb-chip srb-muted">${esc(labelOf(rb, id))} ${d > 0 ? '+' : '−'}${amt} · ${d > 0 ? 'building over time' : 'fading'}</span>`);
         }
         for (const [id, c] of Object.entries(snap.cooled || {})) {
