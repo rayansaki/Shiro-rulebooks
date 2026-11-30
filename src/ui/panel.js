@@ -108,7 +108,7 @@ export function renderPanel() {
     const meters = rb.meters.map(m => {
         const v = at.state.values[m.id];
         const locked = m.gate && !at.state.unlocked[m.id];
-        const delta = fresh && on ? Math.round((fresh.after.values[m.id] ?? v) - (fresh.before.values[m.id] ?? v)) : 0;
+        const delta = fresh && on ? Math.round(((fresh.after.values[m.id] ?? v) - (fresh.before.values[m.id] ?? v)) * 10) / 10 : 0;
         const bi = m.min < 0;
         const pct = (x) => ((x - m.min) / (m.max - m.min)) * 100;
         const left = bi ? Math.min(pct(0), pct(v)) : 0;
@@ -120,7 +120,7 @@ export function renderPanel() {
                     <span class="srb-meter-name">${esc(m.label)}${m.displayOnly ? ' <i class="fa-solid fa-eye srb-muted" title="Display only: never sent to the main model"></i>' : ''}</span>
                     <span class="srb-meter-level">${locked ? '<i class="fa-solid fa-lock"></i> Locked' : esc(at.state.levels[m.id])}
                         ${locked ? '' : `<span class="srb-meter-val">${fmtValue(m, v, { decimals: 1 })}</span>`}
-                        ${delta ? `<span class="srb-delta ${delta > 0 ? 'up' : 'down'}">${delta > 0 ? '+' : '−'}${Math.abs(delta)}</span>` : ''}</span>
+                        ${delta ? `<span class="srb-delta ${delta > 0 ? 'up' : 'down'}">${delta > 0 ? '+' : '−'}${Math.abs(delta) >= 1 ? Math.round(Math.abs(delta)) : Math.abs(delta).toFixed(1)}</span>` : ''}</span>
                 </div>
                 <div class="srb-track">${bi ? '<div class="srb-mid"></div>' : ''}<div class="srb-fill" style="left:${left}%;width:${width}%;background:${esc(m.color || 'var(--srb-accent)')}"></div></div>
                 ${locked ? `<div class="srb-hint">Unlocks when ${esc(gateMeter?.label || m.gate.meter)} reaches ${m.gate.min}</div>` : ''}
