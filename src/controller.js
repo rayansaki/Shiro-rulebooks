@@ -83,6 +83,26 @@ export function onMessageReceived(index, type) {
 
 const fingerprint = (msg) => `${msg?.swipe_id ?? 0}|${msg?.mes?.length ?? 0}|${String(msg?.mes || '').slice(0, 80)}`;
 
+/** What differs between the reply as it was when judging started and as it is now, for the trace. */
+function describeChange(before, msg, extra) {
+    const out = { ...extra };
+    const a = before.mes, b = String(msg?.mes ?? '');
+    if (before.swipeId !== (msg?.swipe_id ?? 0)) out.swipe = `${before.swipeId} → ${msg?.swipe_id ?? 0}`;
+    if (before.swipes !== (msg?.swipes?.length ?? 0)) out.swipeCount = `${before.swipes} → ${msg?.swipes?.length ?? 0}`;
+    if (a !== b) {
+        let i = 0;
+        while (i < a.length && i < b.length && a[i] === b[i]) i++;
+        let ea = a.length, eb = b.length;
+        while (ea > i && eb > i && a[ea - 1] === b[eb - 1]) { ea--; eb--; }
+        out.length = `${a.length} → ${b.length}`;
+        out.at = i;
+        out.removed = a.slice(i, ea).slice(0, 300);
+        out.added = b.slice(i, eb).slice(0, 300);
+        out.context = a.slice(Math.max(0, i - 60), i);
+    }
+    return out;
+}
+
 export function scheduleJudge(index) {
     if (job) job.controller.abort();
     const controller = new AbortController();
@@ -104,6 +124,7 @@ async function judgeMessage(index, signal) {
     if (!rb || !meta || !isReply(msg) || isPendingSwipe(msg)) return;
     const chatId = c.getCurrentChatId();
     const fp = fingerprint(msg);
+    const startedAs = { mes: String(msg.mes), swipeId: msg.swipe_id ?? 0, swipes: msg.swipes?.length ?? 0 };
     const mode = judgeMode();
     status.pending.add(index);
     status.errors.delete(index);
@@ -128,6 +149,14 @@ async function judgeMessage(index, signal) {
         const prevNow = prevMsg ? c.chat.indexOf(prevMsg) : -1;
         if (c.getCurrentChatId() !== chatId || now < 0 || fingerprint(msg) !== fp || (prevMsg && prevNow < 0)) {
             trace.error = 'The reply changed while it was being judged, so the result was dropped.';
+            trace.change = describeChange(startedAs, msg, {
+                ...(c.getCurrentChatId() !== chatId ? { chat: 'a different chat was opened' } : {}),
+                ...(now < 0 ? { reply: 'the reply is no longer in the chat' } : {}),
+                ...(prevMsg && prevNow < 0 ? { previous: 'the previous judged reply was deleted' } : {}),
+                ...(now >= 0 && now !== index ? { moved: `#${index} → #${now}` } : {}),
+                seconds: Math.round((Date.now() - trace.at) / 1000),
+            });
+            console.warn('[Rulebook] Result dropped, the reply changed while judging', trace.change);
             return;
         }
         if (now !== index) { trace.index = now; trace.note = `Earlier messages were removed while judging; the reply moved from #${index} to #${now}.`; }
