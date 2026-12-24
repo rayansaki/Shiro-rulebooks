@@ -16,8 +16,12 @@ export const isUserMeter = (m) => m?.owner === 'user';
 
 /** Ids of the meters an event can change, at any severity. */
 export function eventMeters(rb, key) {
-    return [...new Set(Object.values(rb.events[key]?.effects || {}).flatMap(e => Object.keys(e || {})))];
+    const ev = rb.events[key];
+    return [...new Set([...Object.values(ev?.effects || {}).flatMap(e => Object.keys(e || {})), ...(ev?.amount ? [ev.amount.meter] : [])])];
 }
+
+/** True when some event takes its amount from the story (`amount`): then the chat keeps a ledger. */
+export const hasAmounts = (rb) => Object.values(rb.events || {}).some(e => e.amount);
 
 // ---------- validation ----------
 
@@ -107,6 +111,17 @@ export function validateRulebook(input) {
                 ev.cooldown[mid] = { turns, cap };
             }
         }
+        if (ev.amount !== undefined) {
+            const a = ev.amount;
+            if (!a || typeof a !== 'object' || Array.isArray(a)) { errors.push(`Event "${key}": "amount" must be an object with "meter", "change" and "max".`); delete ev.amount; }
+            else {
+                a.max = Number(a.max);
+                if (!counters.has(a.meter)) errors.push(`Event "${key}": it takes an amount from the story, so its meter must be an exact amount ("${a.meter ?? ''}" isn't).`);
+                if (!['add', 'subtract'].includes(a.change)) errors.push(`Event "${key}": the amount's "change" must be "add" or "subtract".`);
+                if (!(Number.isInteger(a.max) && a.max > 0)) errors.push(`Event "${key}": the amount from the story needs a "max": a whole number above 0.`);
+                if (Object.values(ev.effects).some(e => e && a.meter in e)) errors.push(`Event "${key}": "${a.meter}" gets its amount from the story, so it can't also have a fixed change in the table.`);
+            }
+        }
         if (ev.bypassCapFrom && !SEVERITIES.includes(ev.bypassCapFrom)) errors.push(`Event "${key}": "bypassCapFrom" must be one of ${SEVERITIES.join(', ')}.`);
         if (ev.journalFrom && !SEVERITIES.includes(ev.journalFrom)) errors.push(`Event "${key}": "journalFrom" must be one of ${SEVERITIES.join(', ')}.`);
     }
@@ -186,11 +201,16 @@ export function normalizeState(rb, state, fallback = null) {
 
 // ---------- applying a turn ----------
 
-/** Nominal effect of one event, or null when the event or severity is unknown. */
+/**
+ * Nominal effect of one event, or null when the event or severity is unknown. An event that takes
+ * its amount from the story adds or subtracts it; without an amount it changes nothing there.
+ */
 export function eventEffect(rb, ev) {
     const def = rb.events[ev.type];
     if (!def || !SEVERITIES.includes(ev.severity)) return null;
-    return def.effects?.[ev.severity] || {};
+    const eff = def.effects?.[ev.severity] || {};
+    if (!def.amount || !(ev.amount > 0)) return eff;
+    return { ...eff, [def.amount.meter]: def.amount.change === 'subtract' ? -ev.amount : ev.amount };
 }
 
 const bypasses = (rb, ev) => {
@@ -390,6 +410,30 @@ export function reviseJournal(rb, journal, turn, revisedEvents) {
     return nextJournal(rb, kept, turn, revisedEvents).sort((a, b) => a.turn - b.turn);
 }
 
+// ---------- ledger (recent money movements) ----------
+
+/**
+ * Ledger after a turn: earlier movements plus this turn's, newest last, at most 10. It lists every
+ * change by an event to a meter that some event fills from the story, so the judge can see what
+ * has already been counted. An event whose amount is unknown isn't a movement yet.
+ */
+export function nextLedger(rb, ledger, turn, applied) {
+    const tracked = new Set(Object.values(rb.events).filter(e => e.amount).map(e => e.amount.meter));
+    const out = [...(ledger || [])];
+    applied.forEach((a, i) => {
+        if (a.cancelled) return;
+        for (const [mid, d] of Object.entries(a.nominal || {})) {
+            if (tracked.has(mid) && d) out.push({ turn, key: `${turn}:${i}`, meter: mid, amount: d, reason: a.reason || a.type });
+        }
+    });
+    return out.slice(-10);
+}
+
+/** Ledger with one turn's movements rebuilt after a revision. `revised` are that turn's applied events. */
+export function reviseLedger(rb, ledger, turn, revised) {
+    return nextLedger(rb, (ledger || []).filter(l => l.turn !== turn), turn, revised);
+}
+
 // ---------- the note for the main model ----------
 
 /**
@@ -474,11 +518,22 @@ export function extractJson(text) {
     throw new Error('The JSON object in the reply is incomplete.');
 }
 
+/**
+ * The amount the judge read for an event, if it can be used: a whole number above 0, up to the
+ * event's maximum. Anything else is kept as `badAmount`, for the trace and the chip.
+ */
+function readAmount(def, raw) {
+    if (!def.amount || raw === undefined || raw === null || raw === '') return {};
+    const n = typeof raw === 'string' && /^\d[\d,]*$/.test(raw.trim()) ? Number(raw.replaceAll(',', '')) : raw;
+    if (Number.isInteger(n) && n > 0 && n <= def.amount.max) return { amount: n };
+    return n === 0 ? {} : { badAmount: String(raw).slice(0, 30) };
+}
+
 /** Keeps only well-formed events and revisions. */
 export function cleanVerdict(rb, raw, prevEventCount = 0) {
     const events = (Array.isArray(raw?.events) ? raw.events : [])
         .filter(e => e && rb.events[e.type] && SEVERITIES.includes(e.severity))
-        .map(e => ({ type: e.type, severity: e.severity, reason: String(e.reason || '').slice(0, 120) }));
+        .map(e => ({ type: e.type, severity: e.severity, reason: String(e.reason || '').slice(0, 120), ...readAmount(rb.events[e.type], e.amount) }));
     const revise = (Array.isArray(raw?.revise) ? raw.revise : [])
         .filter(r => r && Number.isInteger(Number(r.index)) && Number(r.index) >= 0 && Number(r.index) < prevEventCount
             && (r.action === 'cancel' || (r.action === 'rerate' && SEVERITIES.includes(r.severity))))

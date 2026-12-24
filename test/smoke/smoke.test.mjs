@@ -98,3 +98,8 @@ test('only counters: no assessment call is made', async () => {
     assert.equal(r.error, '');
     assert.ok(r.note.endsWith('- Health: 100 of 100\n- Gold: 1,500'));
 });
+
+test('amounts: the ledger reaches the judge, and a chip\'s amount can be corrected', () => {
+    const out = execFileSync('node', [path.join(HERE, 'amounts.mjs')], { encoding: 'utf8' });
+    assert.equal(out, 'ok');
+});

@@ -77,7 +77,7 @@ All windows can be dragged by their header and resized from any edge or corner. 
   - Changes stay as unsaved edits until **Save**, which won't save a rulebook with problems. **Undo changes** goes back to the saved version. Renaming a meter's ID updates every event, unlock rule and the status line; deleting a meter removes its effects everywhere. Importing a rulebook with the same name or ID offers to replace the existing one.
 - **Trace:** the last judgement or assessment: the prompt sent, the raw answer, the events, any revision, and the maths for each meter.
 
-**Chips** under each judged reply show what changed and why (`Trust −3 · lied about the milk (trivial)`), in whole numbers (the maths keeps the exact values). On the newest judged turn you can tap a chip to swap it for a different event, change its severity, or remove it; the maths is redone.
+**Chips** under each judged reply show what changed and why (`Trust −3 · lied about the milk (trivial)`), in whole numbers (the maths keeps the exact values). On the newest judged turn you can tap a chip to swap it for a different event, change its severity, set an amount read from the story, or remove it; the maths is redone.
 
 ## Rulebook format
 
@@ -130,6 +130,16 @@ A meter is normally a *scale*: a feeling, with slow gains and levels. For health
 { "id": "stamina", "label": "Stamina", "type": "counter", "owner": "user", "showMax": true, "min": 0, "max": 50, "start": 50,
   "fade": { "amount": 5, "to": 50, "after": 0 } }   // recovers 5 on every turn that doesn't spend any
 ```
+
+**Amounts from the story.** For things with changing prices, an event can take its amount from the text instead of the table:
+
+```jsonc
+"pays_money": { "description": "{{user}} pays someone.", "effects": {}, "amount": { "meter": "gold", "change": "subtract", "max": 5000 } }
+```
+
+- `meter` must be a counter, `change` is `"add"` or `"subtract"`, and `max` guards against a misreading: a larger figure isn't used.
+- The judge copies a figure written in the latest exchange and never estimates one. With no figure, the event shows as "no amount" and changes nothing; tap the chip to set it.
+- Only money that changes hands counts: naming a price, haggling or agreeing doesn't. The last 10 movements are kept with each turn and shown to the judge as already counted, so one purchase that runs over several turns isn't charged twice.
 
 Optional, per event:
 

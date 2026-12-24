@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     validateRulebook, makeState, applyTurn, reviseEvents, composeNote, levelWithMargin,
-    softFactor, extractJson, cleanVerdict, cleanAssessment, nextJournal, reviseJournal, statusLine, normalizeState,
+    softFactor, extractJson, cleanVerdict, cleanAssessment, nextJournal, reviseJournal, statusLine, normalizeState, nextLedger, reviseLedger, hasAmounts, eventMeters,
 } from '../src/engine.js';
 import { SLOW_BURN } from '../src/defaults.js';
 
@@ -408,4 +408,62 @@ test('the note: counters always show their amount; yours go under their own head
 
 test('the assessment leaves counters out', () => {
     assert.deepEqual(Object.keys(cleanAssessment(cb, { meters: { trust: 60, gold: 9 } })), ['trust']);
+});
+
+// ---------- amounts read from the story (0.7.1) ----------
+
+const SHOP = structuredClone(COUNTERS);
+SHOP.events.pays = { description: 'x', effects: {}, amount: { meter: 'gold', change: 'subtract', max: 5000 } };
+SHOP.events.earns = { description: 'x', effects: { minor: { trust: 1 } }, amount: { meter: 'gold', change: 'add', max: 5000 } };
+SHOP.events.fine = { description: 'x', effects: { minor: { gold: -50 } } };
+const { rulebook: sb, errors: sbErrors } = validateRulebook(SHOP);
+const read = (type, amount) => cleanVerdict(sb, { events: [{ type, severity: 'minor', reason: 'r', amount }] }).events[0];
+
+test('amounts: a rulebook with them is valid; mistakes are reported', () => {
+    assert.deepEqual(sbErrors, []);
+    assert.equal(hasAmounts(sb), true);
+    assert.equal(hasAmounts(cb), false);
+    assert.deepEqual(eventMeters(sb, 'earns').sort(), ['gold', 'trust']);
+    const bad = structuredClone(SHOP);
+    bad.events.pays.amount = { meter: 'trust', change: 'lose', max: 0 };
+    bad.events.earns.effects.minor.gold = 5;
+    const { errors: e } = validateRulebook(bad);
+    for (const t of ['its meter must be an exact amount', '"add" or "subtract"', 'needs a "max"', 'can\'t also have a fixed change']) assert.ok(e.some(x => x.includes(t)), t);
+});
+
+test('amounts: only a whole number up to the maximum is used', () => {
+    assert.equal(read('pays', 1000).amount, 1000);
+    assert.equal(read('pays', '1,000').amount, 1000);
+    for (const v of [9000, -5, 2.5, 'about 40']) {
+        assert.equal(read('pays', v).amount, undefined);
+        assert.equal(read('pays', v).badAmount, String(v));
+    }
+    assert.deepEqual(read('pays', undefined), { type: 'pays', severity: 'minor', reason: 'r' });
+    assert.equal(read('hurt', 40).amount, undefined, 'other events never take one');
+});
+
+test('amounts: added or subtracted exactly; nothing happens without one', () => {
+    const s = makeState(sb, { gold: 1500 });
+    const go = (e) => applyTurn(sb, s, [e]);
+    assert.equal(go(read('pays', 1000)).state.values.gold, 500);
+    const got = go(read('earns', 37));
+    assert.equal(got.state.values.gold, 1537);
+    assert.deepEqual(got.applied[0].deltas, { trust: 1, gold: 37 });
+    const none = go(read('pays'));
+    assert.equal(none.state.values.gold, 1500);
+    assert.equal(none.applied.length, 1);
+    const short = go(read('pays', 4000));
+    assert.equal(short.state.values.gold, 0);
+    assert.equal(short.applied[0].deltas.gold, -1500);
+});
+
+test('the ledger lists what moved, is rebuilt after a revision, and keeps the last 10', () => {
+    const turn1 = applyTurn(sb, makeState(sb), [read('pays', 1000), read('pays'), ev('fine'), ev('kind')]).applied;
+    let l = nextLedger(sb, [], 1, turn1);
+    assert.deepEqual(l.map(x => x.amount), [-1000, -50]);
+    const redone = applyTurn(sb, makeState(sb), reviseEvents(turn1, [{ index: 0, action: 'cancel' }])).applied;
+    assert.deepEqual(reviseLedger(sb, l, 1, redone).map(x => x.amount), [-50]);
+    for (let t = 2; t < 15; t++) l = nextLedger(sb, l, t, applyTurn(sb, makeState(sb), [read('earns', t)]).applied);
+    assert.equal(l.length, 10);
+    assert.equal(l.at(-1).amount, 14);
 });

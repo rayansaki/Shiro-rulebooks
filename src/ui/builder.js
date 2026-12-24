@@ -67,6 +67,7 @@ export function normalize(draft) {
             }
             if (!Object.keys(ev.cooldown).length) delete ev.cooldown;
         }
+        if (ev.amount) ev.amount = { meter: ev.amount.meter, change: ev.amount.change, max: num(ev.amount.max) ?? 0 };
         if (!ev.always) delete ev.always;
         if (!ev.bypassCapFrom) delete ev.bypassCapFrom;
         if (!ev.journalFrom) delete ev.journalFrom;
@@ -78,7 +79,7 @@ function problemsOf(draft) {
     const { errors } = validateRulebook(normalize(draft));
     const extra = [];
     for (const [k, ev] of Object.entries(draft.events || {})) {
-        const touched = Object.values(ev.effects || {}).some(e => Object.values(e || {}).some(v => String(v).trim() !== ''));
+        const touched = !!ev.amount || Object.values(ev.effects || {}).some(e => Object.values(e || {}).some(v => String(v).trim() !== ''));
         if (!touched) extra.push(`Event "${k}" doesn't change any meter yet.`);
         for (const [sev, e] of Object.entries(ev.effects || {})) {
             for (const [mid, v] of Object.entries(e || {})) {
@@ -93,6 +94,7 @@ function problemsOf(draft) {
 function touches(ev) {
     const seen = [];
     for (const e of Object.values(ev.effects || {})) for (const [mid, v] of Object.entries(e || {})) if (String(v).trim() !== '' && !seen.includes(mid)) seen.push(mid);
+    if (ev.amount?.meter && !seen.includes(ev.amount.meter)) seen.push(ev.amount.meter);
     return seen;
 }
 
@@ -114,6 +116,7 @@ function renameMeter(rb, from, to) {
             ev.effects[sev] = Object.fromEntries(Object.entries(e).map(([k, v]) => [k === from ? to : k, v]));
         }
         if (ev.cooldown && from in ev.cooldown) ev.cooldown = renameKey(ev.cooldown, from, to);
+        if (ev.amount?.meter === from) ev.amount.meter = to;
     }
 }
 
@@ -123,6 +126,7 @@ function dropMeter(rb, id) {
     if (rb.statusMeter === id) delete rb.statusMeter;
     for (const ev of Object.values(rb.events || {})) {
         for (const e of Object.values(ev.effects || {})) if (e) delete e[id];
+        if (ev.amount?.meter === id) delete ev.amount;
         if (ev.cooldown) { delete ev.cooldown[id]; if (!Object.keys(ev.cooldown).length) delete ev.cooldown; }
     }
 }
@@ -441,6 +445,7 @@ function eventPage(k) {
     const ev = r.events[k];
     const cols = r.meters || [];
     const P = `event.${k}`;
+    const counters = cols.filter(isCounter);
     const sevOpts = [['', 'Never'], ...SEVERITIES.map(s => [s, `${cap(s)} and up`])];
     return `<section class="srb-b-card">
         <div class="srb-row srb-between"><h3 data-live="title">${esc(words(k))}</h3><button type="button" class="menu_button srb-danger" data-act="delete-event">Delete event</button></div>
@@ -456,6 +461,13 @@ function eventPage(k) {
                 return `<td><input type="text" class="text_pole ${cellClass(v)}" data-bind="${esc(P)}.effect.${s}.${esc(c.id)}" value="${esc(str(v))}" aria-label="${esc(`${cap(s)}, ${c.label || c.id}`)}"></td>`;
             }).join('')}</tr>`).join('')}</tbody>
         </table></div>
+        <h4>Amount from the story</h4>
+        ${counters.length || ev.amount ? `${check(`${P}.amount`, !!ev.amount, 'Takes an amount from the story', 'For things with changing prices, like gold. The judge copies the figure written in the latest exchange, and only when it really changes hands. Leave that meter blank in the table above.')}
+        ${ev.amount ? `<div class="srb-row srb-b-cool">
+            ${field('Meter', select(`${P}.amount.meter`, ev.amount.meter, counters.map(m => [m.id, m.label || m.id])), 'srb-b-coolmeter')}
+            ${field('The amount is', select(`${P}.amount.change`, ev.amount.change, [['subtract', 'Subtracted'], ['add', 'Added']]), 'srb-b-coolmeter')}
+            ${field('At most', input(`${P}.amount.max`, ev.amount.max, 'inputmode="numeric"'), 'srb-b-narrow')}
+        </div><div class="srb-hint">A figure above the maximum isn't used: the chip shows it, and you can set the amount yourself.</div>` : ''}` : '<div class="srb-hint">Needs a meter whose type is "Exact amount".</div>'}
         <h4>Cooldown</h4>
         <div class="srb-hint">Stops a meter climbing straight back up after this event, for example arousal after a climax. Starts on the next turn; drops and drifting back still happen.</div>
         ${Object.entries(ev.cooldown || {}).map(([mid, c]) => {
@@ -562,6 +574,14 @@ function apply(bind, el) {
             ev.effects[sev] = ev.effects[sev] || {};
             if (String(v).trim() === '') delete ev.effects[sev][mid]; else ev.effects[sev][mid] = v;
             el.className = `text_pole ${cellClass(v)}`;
+            return false;
+        }
+        if (f === 'amount') {
+            if (parts.length === 3) {
+                if (v) ev.amount = { meter: (r.meters || []).find(isCounter)?.id, change: 'subtract', max: 1000 }; else delete ev.amount;
+                return true;
+            }
+            if (ev.amount) ev.amount[parts[3]] = v;
             return false;
         }
         if (f === 'cool') {

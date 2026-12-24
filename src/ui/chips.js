@@ -1,5 +1,5 @@
 // Change chips under each judged reply. Only the newest judged turn can be changed by tapping.
-import { SEVERITIES } from '../engine.js';
+import { SEVERITIES, hasAmounts } from '../engine.js';
 import { ctx, settings, chatRulebook } from '../state.js';
 import { chipModel, overrideEvent, scheduleJudge } from '../controller.js';
 import { esc } from './window.js';
@@ -24,6 +24,15 @@ function deltaText(rb, deltas, sets = {}) {
     return parts.join(', ') || 'no change';
 }
 
+/** What a chip says about an amount read from the story: missing, refused, or more than there was. */
+function amountNote(rb, ev) {
+    const def = rb.events[ev.type]?.amount;
+    if (!def || ev.cancelled) return '';
+    if (!(ev.amount > 0)) return `${labelOf(rb, def.meter)}: no amount${ev.badAmount ? ` (the judge said ${ev.badAmount})` : ''}`;
+    const moved = Math.abs(ev.deltas?.[def.meter] ?? 0);
+    return moved !== ev.amount ? `amount was ${ev.amount.toLocaleString('en-US')}` : '';
+}
+
 function eventChip(rb, ev, i, { editable, revised }) {
     const r = revised?.[i];
     const cancelled = r?.cancelled || ev.cancelled;
@@ -31,7 +40,9 @@ function eventChip(rb, ev, i, { editable, revised }) {
     const sev = r && !r.cancelled ? r.severity : ev.severity;
     const title = r?.revisedReason ? `Revised next turn: ${r.revisedReason}` : (ev.userEdited ? `Changed by you${ev.originalType ? ` (the judge said ${words(ev.originalType)})` : ''}` : '');
     const cls = ['srb-chip', cancelled ? 'srb-cancelled' : '', editable ? 'srb-editable' : '', (ev.deltas && Object.values(ev.deltas).some(d => d < 0)) ? 'srb-neg' : 'srb-pos'].join(' ');
-    const inner = `${esc(deltaText(rb, ev.deltas, ev.sets))} · ${esc(ev.reason || ev.type)} <span class="srb-sev">(${esc(sev)}${reratedFrom ? `, was ${esc(reratedFrom)}` : ''}${ev.originalType ? ', event changed' : ''}${ev.capped ? ', capped' : ''})</span>${r ? ' <span class="srb-sev">revised</span>' : ''}`;
+    const note = amountNote(rb, ev);
+    const change = deltaText(rb, ev.deltas, ev.sets);
+    const inner = `${esc(note.includes('no amount') ? (change === 'no change' ? note : `${change}, ${note}`) : change + (note ? ` (${note})` : ''))} · ${esc(ev.reason || ev.type)} <span class="srb-sev">(${esc(sev)}${reratedFrom ? `, was ${esc(reratedFrom)}` : ''}${ev.originalType ? ', event changed' : ''}${ev.amountEdited ? ', amount set by you' : ''}${ev.capped ? ', capped' : ''})</span>${r ? ' <span class="srb-sev">revised</span>' : ''}`;
     return editable
         ? `<button type="button" class="${cls}" data-ev="${i}" title="${esc(title || 'Tap to change')}">${inner}</button>`
         : `<span class="${cls}" title="${esc(title)}">${inner}</span>`;
@@ -68,7 +79,7 @@ export function renderChips(index) {
         if (!chips.length) chips.push('<span class="srb-chip srb-muted">Nothing scored this turn</span>');
         if (snap.revise?.events?.length) chips.push('<span class="srb-chip srb-muted" title="See the previous reply">Revised the previous turn</span>');
         if (snap.manual) chips.push('<span class="srb-chip srb-muted">Adjusted by hand</span>');
-        if (editable && snap.events.length) chips.push('<span class="srb-hint srb-chip-hint">Tap a chip to change its event or severity, or remove it</span>');
+        if (editable && snap.events.length) chips.push(`<span class="srb-hint srb-chip-hint">Tap a chip to change its event${hasAmounts(rb) ? ', amount' : ''} or severity, or remove it</span>`);
         box.innerHTML = chips.join('');
     }
     const text = el.querySelector('.mes_text');
@@ -94,12 +105,24 @@ export function bindChipClicks() {
         box.querySelector('.srb-chip-menu')?.remove();
         overrideEvent(Number(box.dataset.index), ev, `type:${sel.value}`);
     });
+    // Enter in the amount box works like its Set button.
+    document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' || !e.target.matches?.('.srb-chip-menu input[data-amount-for]')) return;
+        e.preventDefault();
+        e.target.closest('.srb-chip-menu').querySelector('[data-pick="amount"]').click();
+    });
     document.addEventListener('click', async (e) => {
         const box = e.target.closest('.srb-chips');
         if (!box) return;
         const index = Number(box.dataset.index);
         if (e.target.closest('[data-act="retry"]')) return scheduleJudge(index);
         const pick = e.target.closest('[data-pick]');
+        if (pick?.dataset.pick === 'amount') {
+            const n = Number(box.querySelector('input[data-amount-for]').value);
+            if (!Number.isInteger(n) || n < 0) { toastr.warning('The amount must be a whole number.'); return; }
+            box.querySelector('.srb-chip-menu')?.remove();
+            return overrideEvent(index, Number(pick.dataset.ev), `amount:${n}`);
+        }
         if (pick) {
             box.querySelector('.srb-chip-menu')?.remove();
             return overrideEvent(index, Number(pick.dataset.ev), pick.dataset.pick);
@@ -114,9 +137,12 @@ export function bindChipClicks() {
         menu.className = 'srb-chip-menu';
         menu.dataset.ev = ev;
         const rb = chatRulebook();
-        const cur = chipModel(index)?.snap?.events?.[Number(ev)]?.type;
+        const event = chipModel(index)?.snap?.events?.[Number(ev)];
+        const cur = event?.type;
+        const takes = rb?.events?.[cur]?.amount;
         const types = Object.keys(rb?.events || {});
         menu.innerHTML = `<label class="srb-chip-type"><span>Event</span><select class="text_pole" data-type-for="${ev}">${types.map(t => `<option value="${esc(t)}" ${t === cur ? 'selected' : ''}>${esc(words(t))}</option>`).join('')}</select></label>`
+            + (takes ? `<label class="srb-chip-type"><span>${esc(labelOf(rb, takes.meter))} ${takes.change === 'subtract' ? 'spent' : 'gained'}</span><input type="number" class="text_pole" min="0" step="1" inputmode="numeric" data-amount-for="${ev}" value="${event.amount ?? ''}"></label><button type="button" class="menu_button" data-pick="amount" data-ev="${ev}">Set amount</button>` : '')
             + SEVERITIES.map(s => `<button type="button" class="menu_button" data-pick="${s}" data-ev="${ev}">${s}</button>`).join('')
             + `<button type="button" class="menu_button srb-danger" data-pick="remove" data-ev="${ev}">Remove</button>`;
         box.appendChild(menu);

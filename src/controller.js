@@ -1,5 +1,5 @@
 // Judging turns, the note for the main model, and the starting point.
-import { applyTurn, reviseEvents, nextJournal, reviseJournal, composeNote, normalizeState, makeState, isCounter } from './engine.js';
+import { applyTurn, reviseEvents, nextJournal, reviseJournal, composeNote, normalizeState, makeState, isCounter, hasAmounts, nextLedger, reviseLedger } from './engine.js';
 import {
     ctx, settings, chatMeta, setChatMeta, chatRulebook, judgeMode, isActive, isReply, isStoryReply, isPendingSwipe,
     getSnap, writeSnap, clearSnap, findSnapBefore, lastReplyBefore, startState, stateAt, snapMatches,
@@ -164,10 +164,13 @@ async function judgeMessage(index, signal) {
 
         let mid = base;
         let journalBase = prev?.snap?.journal || [];
+        let ledgerBase = prev?.snap?.ledger || [];
         let revise = null;
         if (prevEligible && verdict.revise.length) {
             const revised = reviseEvents(prev.snap.events, verdict.revise);
-            mid = applyTurn(rb, normalizeState(rb, prev.snap.before, start), revised).state;
+            const redone = applyTurn(rb, normalizeState(rb, prev.snap.before, start), revised);
+            mid = redone.state;
+            ledgerBase = reviseLedger(rb, ledgerBase, prev.snap.turn, redone.applied);
             journalBase = reviseJournal(rb, journalBase, prev.snap.turn, revised);
             revise = { index: prev.index, date: c.chat[prev.index]?.send_date ?? null, list: verdict.revise, events: revised };
         }
@@ -177,6 +180,7 @@ async function judgeMessage(index, signal) {
             v: 1, rb: rb.id, epoch: meta.epoch, turn,
             before: mid, after: result.state, events: result.applied, revise, fades: result.fades, cooled: result.cooled, cooling: result.cooling,
             journal: nextJournal(rb, journalBase, turn, result.applied),
+            ...(hasAmounts(rb) ? { ledger: nextLedger(rb, ledgerBase, turn, result.applied) } : {}),
             judged: { at: Date.now(), mode, model: trace.model },
         };
         writeSnap(now, snap);
@@ -206,7 +210,7 @@ export function rejudgeLatest() {
 }
 
 /**
- * Changes one event of the newest judged turn: a new severity, or 'remove'.
+ * Changes one event of the newest judged turn: a new severity, 'remove', 'type:<event>' or 'amount:<number>'.
  * Only the newest turn can be changed, because later turns build on it.
  */
 export async function overrideEvent(index, eventIndex, action) {
@@ -223,6 +227,14 @@ export async function overrideEvent(index, eventIndex, action) {
         if (type !== ev.type) { ev.originalType = ev.originalType || ev.type; ev.type = type; }
         if (ev.originalType === ev.type) delete ev.originalType;
         ev.cancelled = false;
+    } else if (String(action).startsWith('amount:')) {
+        // Your own figure isn't held to the event's maximum, which is there to catch a misreading.
+        const n = Number(String(action).slice(7));
+        if (!Number.isInteger(n) || n < 0 || !rb.events[ev.type]?.amount) return;
+        if (n) ev.amount = n; else delete ev.amount;
+        delete ev.badAmount;
+        ev.amountEdited = true;
+        ev.cancelled = false;
     } else { ev.originalSeverity = ev.originalSeverity || ev.severity; ev.severity = action; ev.cancelled = false; }
     ev.userEdited = true;
     const result = applyTurn(rb, normalizeState(rb, snap.before, startState(rb)), snap.events);
@@ -232,6 +244,7 @@ export async function overrideEvent(index, eventIndex, action) {
     snap.cooled = result.cooled;
     snap.cooling = result.cooling;
     snap.journal = nextJournal(rb, (snap.journal || []).filter(j => j.turn !== snap.turn), snap.turn, result.applied);
+    if (hasAmounts(rb)) snap.ledger = reviseLedger(rb, snap.ledger, snap.turn, result.applied);
     writeSnap(index, snap);
     await ctx().saveChat();
     updateInjection();

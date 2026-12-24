@@ -1,5 +1,5 @@
 // Builds the judge's and the assessor's prompts, calls the model and parses the answers.
-import { SEVERITIES, extractJson, cleanVerdict, cleanAssessment, fmtValue, counterText, isCounter, isUserMeter, eventMeters } from './engine.js';
+import { SEVERITIES, extractJson, cleanVerdict, cleanAssessment, fmtValue, counterText, isCounter, isUserMeter, eventMeters, hasAmounts } from './engine.js';
 import { ctx, settings, isStoryReply, currentCharacter } from './state.js';
 
 const sub = (text) => ctx().substituteParams(String(text ?? ''));
@@ -102,15 +102,28 @@ function stateText(rb, state, journal, turn) {
     return `Current levels, ${turn ? `after turn ${turn}` : 'at the start'}:\n${levels}\n\nRecent major events:\n${recent || '- None yet.'}`;
 }
 
+function ledgerText(rb, ledger, turn) {
+    return (ledger || []).map(l => {
+        const m = rb.meters.find(x => x.id === l.meter);
+        const ago = turn - l.turn;
+        return `- ${ago === 1 ? '1 turn ago' : `${ago} turns ago`}: ${m?.label || l.meter} ${l.amount > 0 ? '+' : '−'}${Math.abs(l.amount).toLocaleString('en-US')}, ${l.reason}`;
+    }).join('\n') || '- None yet.';
+}
+
 function systemPrompt(rb) {
     const n = names();
     // Only a rulebook with counters or meters of the user's own gets the extra marks and rules below.
     const meter = (id) => rb.meters.find(m => m.id === id);
     const changes = (k, test) => eventMeters(rb, k).some(id => test(meter(id)));
-    const events = Object.entries(rb.events).map(([k, e]) => `- ${k}${e.always || changes(k, isCounter) ? ' (always counts, even when expected)' : ''}${changes(k, isUserMeter) ? ` (${n.user}'s stats)` : ''}: ${sub(e.description)}`).join('\n');
+    const events = Object.entries(rb.events).map(([k, e]) => `- ${k}${e.always || changes(k, isCounter) ? ' (always counts, even when expected)' : ''}${changes(k, isUserMeter) ? ` (${n.user}'s stats)` : ''}${e.amount ? ' (needs an amount)' : ''}: ${sub(e.description)}`).join('\n');
     const userRules = rb.meters.some(isUserMeter) ? `
 - Events marked "${n.user}'s stats" are facts about ${n.user}, not about the relationship. Score them whether or not ${n.char} notices, and rate them by how much they affect ${n.user}, following the event's description.
 - For those events, what ${n.user} chooses to do (spending, giving, using something, resting) still counts only when ${n.user}'s own message does it. What happens to ${n.user} (being hurt, healed, paid or robbed by someone or something else) counts from either message, ${n.char}'s reply included.` : '';
+    const amounts = hasAmounts(rb);
+    const amountRules = amounts ? `
+- Events marked "needs an amount": also give "amount", copied in digits from a figure actually written in the latest exchange. Never estimate, work out or guess one: if no figure is written there, report the event without an amount.
+- Report those events only when the money or goods actually change hands in the latest exchange. Naming a price, haggling, offering, agreeing or promising to pay is not a payment.
+- Everything under recent transactions has already been counted. Never report the same transaction again, even when the latest exchange mentions it, confirms it or finishes the deal. A separate, new payment does count, even for the same amount.` : '';
     return `You are the referee for an ongoing roleplay between ${n.char} (the character) and ${n.user} (the user). You never write story text. You read the latest exchange and report which of the listed events happened in it, from ${n.char}'s point of view.
 
 Rules:
@@ -122,7 +135,7 @@ Rules:
 - Check who acts. Each event's description says whether it's something ${n.user} does or something ${n.char} does: pick the event that matches who actually did it in the exchange.
 - Several events can happen in one exchange. List only events that actually happened in the latest exchange: never list an event to say it didn't happen, doesn't apply or doesn't count. If nothing on the list happened, return an empty list.
 - Keep each reason under 8 words: a plain description of what happened.
-- You also get the previous turn's verdict. If the latest exchange changes what the previous turn meant (for example ${n.user} refused, undid or reversed it), cancel or re-rate those events by their index. Only revise when the meaning clearly changed.${userRules}
+- You also get the previous turn's verdict. If the latest exchange changes what the previous turn meant (for example ${n.user} refused, undid or reversed it), cancel or re-rate those events by their index. Only revise when the meaning clearly changed.${userRules}${amountRules}
 
 Severity:
 - trivial: barely matters; ${n.char} would forget it by tomorrow.
@@ -134,7 +147,7 @@ Events:
 ${events}
 
 Reply with JSON only, in this shape:
-{"events": [{"type": "<event>", "severity": "<${SEVERITIES.join('|')}>", "reason": "<under 8 words>"}], "revise": [{"index": <number>, "action": "cancel|rerate", "severity": "<new severity, for rerate>", "reason": "<under 8 words>"}]}`;
+{"events": [{"type": "<event>", "severity": "<${SEVERITIES.join('|')}>", "reason": "<under 8 words>"${amounts ? ', "amount": <whole number, only for events that need an amount>' : ''}}], "revise": [{"index": <number>, "action": "cancel|rerate", "severity": "<new severity, for rerate>", "reason": "<under 8 words>"}]}`;
 }
 
 /**
@@ -170,6 +183,8 @@ export async function buildJudgeMessages({ rb, index, mode, prev, base, prevElig
         ? prev.snap.events.map((e, i) => `${i}. ${e.type} (${e.severity})${e.cancelled ? ' [already cancelled]' : ''}: ${e.reason || ''}`).join('\n')
         : 'None to revise.';
     blocks.push(`<previous_verdict>\n${pv}\n</previous_verdict>`);
+
+    if (hasAmounts(rb)) blocks.push(`<recent_transactions note="already counted, never count these again">\n${ledgerText(rb, prev?.snap?.ledger, (prev?.snap?.turn ?? 0) + 1)}\n</recent_transactions>`);
 
     if (prevReplyIdx >= 0) blocks.push(`<previous_reply note="already scored as the previous turn">\n${line(c.chat[prevReplyIdx])}\n</previous_reply>`);
     const latest = [...userMsgs.map(line), line(c.chat[index])].join('\n\n');
