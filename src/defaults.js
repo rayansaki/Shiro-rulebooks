@@ -230,6 +230,10 @@ export const SLOW_BURN = {
 
 export const DEFAULT_HEADER = '[Where {{char}} stands with {{user}} now. This replaces how {{char}}\'s character sheet says {{char}} treats {{user}}. {{char}}\'s personality, history and voice stay the same. Show it in the scene; never announce the change.]';
 
+// For the user's own meters. Characters don't read numbers (the preset's knowledge boundary), and the
+// main model never plays {{user}}.
+export const DEFAULT_USER_HEADER = '[{{user}}\'s current state. The world and {{char}} respect it. Characters know only what they could notice, never the numbers. Never decide {{user}}\'s actions.]';
+
 export const DEFAULT_STRIP = [
     '/<details[\\s\\S]*?<\\/details>/gi',
     '/<scene>[\\s\\S]*?<\\/scene>/gi',
@@ -267,6 +271,7 @@ export const DEFAULT_SETTINGS = {
     note: {
         depth: 0,
         header: DEFAULT_HEADER,
+        userHeader: DEFAULT_USER_HEADER, // above the user's own meters, when a rulebook has any
         includeNumbers: false,
     },
 };

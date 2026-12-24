@@ -321,3 +321,91 @@ test('a display-only meter is scored but never appears in the note', () => {
     assert.doesNotMatch(note, /flustered|Arousal|arousal/, 'nothing about it is sent');
     assert.ok(validateRulebook({ ...rb, meters: rb.meters.map(m => ({ ...m, displayOnly: 'yes' })) }).errors.some(e => /displayOnly/.test(e)));
 });
+
+// ---------- counters and owners (0.7.0) ----------
+
+const COUNTERS = {
+    name: 'Adventure',
+    meters: [
+        { id: 'trust', label: 'Trust', min: 0, max: 100, start: 40, levels: [{ from: 0, name: 'Low', instruction: 'wary' }, { from: 50, name: 'High', instruction: 'open' }] },
+        { id: 'health', label: 'Health', type: 'counter', owner: 'user', showMax: true, min: 0, max: 100, start: 100, levels: [{ from: 0, name: 'Down', instruction: '{{user}} can\'t stand.' }, { from: 1, name: 'Up' }] },
+        { id: 'gold', label: 'Gold', type: 'counter', owner: 'user', min: 0, max: 1000000, start: 1500 },
+        { id: 'stamina', label: 'Stamina', type: 'counter', owner: 'user', showMax: true, min: 0, max: 50, start: 50, fade: { amount: 5, to: 50, after: 0 } },
+    ],
+    events: {
+        hurt: { description: 'x', effects: { minor: { health: -5 }, serious: { health: -30 }, severe: { health: -60 } } },
+        healed: { description: 'x', effects: { minor: { health: 20 } }, cooldown: { health: { turns: 2, cap: 0 } } },
+        effort: { description: 'x', effects: { minor: { stamina: -12 }, serious: { stamina: -30 } } },
+        rest: { description: 'x', effects: { minor: { stamina: '=50' } } },
+        kind: { description: 'x', effects: { minor: { trust: 2 } } },
+    },
+};
+const { rulebook: cb, errors: cbErrors } = validateRulebook(COUNTERS);
+const ev = (type, severity = 'minor') => ({ type, severity, reason: type });
+
+test('counters: a rulebook with counters is valid, with levels optional', () => {
+    assert.deepEqual(cbErrors, []);
+    assert.equal(makeState(cb).levels.gold, '');
+});
+
+test('counters: decimals, unknown types and unknown owners are refused', () => {
+    const bad = structuredClone(COUNTERS);
+    bad.meters[2].start = 1.5;
+    bad.meters[1].type = 'number';
+    bad.meters[3].owner = 'me';
+    bad.events.effort.effects.minor.stamina = -1.5;
+    const { errors: e } = validateRulebook(bad);
+    for (const t of ['whole numbers only, so "start"', '"type" must be', '"owner" must be', 'its change must be a whole number']) assert.ok(e.some(x => x.includes(t)), t);
+});
+
+test('counters: exact changes, no cap and no slowing near the ends', () => {
+    const r = applyTurn(cb, makeState(cb, { health: 100 }), [ev('hurt', 'severe'), ev('hurt', 'serious')]);
+    assert.equal(r.state.values.health, 10);
+    assert.deepEqual(r.applied.map(a => a.deltas.health), [-60, -30]);
+    assert.ok(!r.applied.some(a => a.capped));
+});
+
+test('counters: levels change exactly at their edge', () => {
+    let s = makeState(cb, { health: 5 });
+    s = applyTurn(cb, s, [ev('hurt')]).state;
+    assert.equal(s.levels.health, 'Down');
+    s = applyTurn(cb, s, [ev('healed')]).state;
+    assert.equal(s.levels.health, 'Up');
+});
+
+test('counters: chips show what really changed at the limits and under a cooldown', () => {
+    const top = applyTurn(cb, makeState(cb, { health: 95 }), [ev('healed')]);
+    assert.equal(top.state.values.health, 100);
+    assert.equal(top.applied[0].deltas.health, 5);
+    const blocked = applyTurn(cb, { ...top.state, values: { ...top.state.values, health: 40 } }, [ev('healed')]);
+    assert.equal(blocked.state.values.health, 40);
+    assert.equal(blocked.applied[0].deltas.health, 0);
+    const mixed = applyTurn(cb, makeState(cb, { health: 10 }), [ev('hurt', 'serious'), ev('hurt')]);
+    assert.equal(mixed.state.values.health, 0);
+    assert.equal(mixed.applied.reduce((t, a) => t + a.deltas.health, 0), -10);
+});
+
+test('counters: stamina recovers every turn nothing spends it, and a rest fills it', () => {
+    let r = applyTurn(cb, makeState(cb), [ev('effort', 'serious')]);
+    assert.equal(r.state.values.stamina, 20);
+    r = applyTurn(cb, r.state, [ev('kind')]);
+    assert.equal(r.state.values.stamina, 25);
+    r = applyTurn(cb, r.state, [ev('effort')]);
+    assert.equal(r.state.values.stamina, 13);
+    r = applyTurn(cb, r.state, [ev('rest')]);
+    assert.equal(r.state.values.stamina, 50);
+});
+
+test('the note: counters always show their amount; yours go under their own header', () => {
+    const start = makeState(cb);
+    const note = composeNote(cb, start, start, [], 0, { header: 'CHAR', userHeader: 'YOU' });
+    assert.equal(note, 'YOU\n- Health: 100 of 100 (Up)\n- Gold: 1,500\n- Stamina: 50 of 50');
+    const later = makeState(cb, { trust: 80, health: 0, gold: 0, stamina: 3 }, null);
+    const full = composeNote(cb, later, start, [{ turn: 1, key: '1:0', type: 'hurt', severity: 'severe', reason: 'fell' }], 1, { header: 'CHAR', userHeader: 'YOU' });
+    assert.deepEqual(full.split('\n').map(l => l.slice(0, 12)), ['CHAR', '- Trust (beg', 'YOU', '- Health: 0 ', '- Gold: 0', '- Stamina: 3', '- Recent (th']);
+    assert.ok(full.includes('- Health: 0 of 100 (Down): {{user}} can\'t stand.'));
+});
+
+test('the assessment leaves counters out', () => {
+    assert.deepEqual(Object.keys(cleanAssessment(cb, { meters: { trust: 60, gold: 9 } })), ['trust']);
+});

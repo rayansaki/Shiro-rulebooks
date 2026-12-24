@@ -116,6 +116,21 @@ Optional, per meter (for fast-moving meters like arousal):
 - Replies with no text (for example a reply that only called an image tool) are never judged, so they don't count as a turn.
 - `transient: true`: a state of the moment rather than a trait. The note always describes its current level (even its starting level, since the card's opening scene doesn't cover it later on) and says just the level ("Arousal (Warm)") instead of "began X, now Y".
 
+### Exact amounts, and meters that belong to you
+
+A meter is normally a *scale*: a feeling, with slow gains and levels. For health, gold or stamina, make it a *counter*. A rulebook with neither of these fields works exactly as before.
+
+- `type: "counter"`: an exact amount in whole numbers. Events change it by exactly the stated amount: no per-turn cap, no slowing near the ends, no level margin. The note always gives the number, and events that change it always count. `levels` are optional (for example, what happens at 0). `fade`, `=N`, `gate`, `cooldown` and `displayOnly` work as on any meter.
+- `showMax: true` (on a counter): written as "45 of 100" instead of "45".
+- `owner: "user"` (on any meter): it's about you, not the character. It goes in its own section of the note, with its own header (in the settings). The judge scores it whether or not the character notices; what you choose to do still counts only from your own message, while what happens to you counts from either message.
+- Counters aren't part of the assessment. A chat starts at the meter's `start`, which you can change in the starting-point dialog.
+
+```jsonc
+{ "id": "health", "label": "Health", "type": "counter", "owner": "user", "showMax": true, "min": 0, "max": 100, "start": 100 },
+{ "id": "stamina", "label": "Stamina", "type": "counter", "owner": "user", "showMax": true, "min": 0, "max": 50, "start": 50,
+  "fade": { "amount": 5, "to": 50, "after": 0 } }   // recovers 5 on every turn that doesn't spend any
+```
+
 Optional, per event:
 
 - An effect of `"=N"` sets the meter to N instead of changing it (applied after other changes that turn), e.g. `"arousal": "=0"` for a climax.
@@ -140,5 +155,6 @@ The storage keys keep the extension's earlier name (`shuri_…`) so saved rulebo
 ## Development
 
 ```
-npm test   # engine tests (Node 20+)
+npm test                      # engine tests (Node 20+)
+npm install && npm run smoke  # the whole extension in a pretend SillyTavern, and a check against 0.6.14's prompts
 ```

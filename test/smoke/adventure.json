@@ -1,0 +1,15 @@
+{
+  "id": "adventure",
+  "name": "Adventure",
+  "statusMeter": "trust",
+  "meters": [
+    { "id": "trust", "label": "Trust", "min": 0, "max": 100, "start": 40, "levels": [{ "from": 0, "name": "Wary", "instruction": "{{char}} is wary." }, { "from": 50, "name": "Open", "instruction": "{{char}} is open." }] },
+    { "id": "health", "label": "Health", "type": "counter", "owner": "user", "showMax": true, "min": 0, "max": 100, "start": 100 },
+    { "id": "gold", "label": "Gold", "type": "counter", "owner": "user", "min": 0, "max": 1000000, "start": 1500 }
+  ],
+  "events": {
+    "kindness": { "description": "{{user}} is kind to {{char}}.", "effects": { "minor": { "trust": 2 } } },
+    "hurt": { "description": "{{user}} is wounded.", "effects": { "minor": { "health": -5 }, "serious": { "health": -30 } } },
+    "big_purchase": { "description": "{{user}} pays for something expensive.", "effects": { "serious": { "gold": -1000 } } }
+  }
+}

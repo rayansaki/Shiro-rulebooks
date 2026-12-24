@@ -1,5 +1,5 @@
 // The Rulebook window: on/off, judge context, meters, status, the note, and actions.
-import { statusLine, fmtValue } from '../engine.js';
+import { statusLine, fmtValue, counterText, isCounter, isUserMeter } from '../engine.js';
 import { ctx, settings, saveSettings, isSoloChat, chatMeta, chatRulebook, judgeMode, stateAt, findSnapBefore, lastReplyBefore, currentCharacter } from '../state.js';
 import { status, noteFor, setEnabled, setContextMode, rejudgeLatest, attach, detach, runAssessment, isJudging } from '../controller.js';
 import { profileLabel } from '../judge.js';
@@ -105,10 +105,12 @@ export function renderPanel() {
     const judgeName = profileLabel(s.judge.profileId);
     const err = status.errors.get(latestReply);
 
-    const meters = rb.meters.map(m => {
+    const meterRow = (m) => {
         const v = at.state.values[m.id];
         const locked = m.gate && !at.state.unlocked[m.id];
         const delta = fresh && on ? Math.round(((fresh.after.values[m.id] ?? v) - (fresh.before.values[m.id] ?? v)) * 10) / 10 : 0;
+        // A bar only means something for a counter that has a real maximum (health, not gold).
+        const bar = !isCounter(m) || m.showMax;
         const bi = m.min < 0;
         const pct = (x) => ((x - m.min) / (m.max - m.min)) * 100;
         const left = bi ? Math.min(pct(0), pct(v)) : 0;
@@ -119,14 +121,18 @@ export function renderPanel() {
                 <div class="srb-meter-top">
                     <span class="srb-meter-name">${esc(m.label)}${m.displayOnly ? ' <i class="fa-solid fa-eye srb-muted" title="Display only: never sent to the main model"></i>' : ''}</span>
                     <span class="srb-meter-level">${locked ? '<i class="fa-solid fa-lock"></i> Locked' : esc(at.state.levels[m.id])}
-                        ${locked ? '' : `<span class="srb-meter-val">${fmtValue(m, v, { decimals: 1 })}</span>`}
-                        ${delta ? `<span class="srb-delta ${delta > 0 ? 'up' : 'down'}">${delta > 0 ? '+' : '−'}${Math.abs(delta) >= 1 ? Math.round(Math.abs(delta)) : Math.abs(delta).toFixed(1)}</span>` : ''}</span>
+                        ${locked ? '' : `<span class="srb-meter-val">${isCounter(m) ? counterText(m, v, ' / ') : fmtValue(m, v, { decimals: 1 })}</span>`}
+                        ${delta ? `<span class="srb-delta ${delta > 0 ? 'up' : 'down'}">${delta > 0 ? '+' : '−'}${Math.abs(delta) >= 1 ? Math.round(Math.abs(delta)).toLocaleString('en-US') : Math.abs(delta).toFixed(1)}</span>` : ''}</span>
                 </div>
-                <div class="srb-track">${bi ? '<div class="srb-mid"></div>' : ''}<div class="srb-fill" style="left:${left}%;width:${width}%;background:${esc(m.color || 'var(--srb-accent)')}"></div></div>
+                ${bar ? `<div class="srb-track">${bi ? '<div class="srb-mid"></div>' : ''}<div class="srb-fill" style="left:${left}%;width:${width}%;background:${esc(m.color || 'var(--srb-accent)')}"></div></div>` : ''}
                 ${locked ? `<div class="srb-hint">Unlocks when ${esc(gateMeter?.label || m.gate.meter)} reaches ${m.gate.min}</div>` : ''}
                 ${!locked && at.state.cool?.[m.id]?.left > 0 ? `<div class="srb-hint"><i class="fa-solid fa-snowflake"></i> Cooling down: ${at.state.cool[m.id].cap ? `rises at most ${at.state.cool[m.id].cap} a turn` : 'can\'t rise'} for the next ${at.state.cool[m.id].left === 1 ? 'turn' : `${at.state.cool[m.id].left} turns`}</div>` : ''}
             </div>`;
-    }).join('');
+    };
+    const own = rb.meters.filter(isUserMeter), theirs = rb.meters.filter(m => !isUserMeter(m));
+    const meters = own.length
+        ? `${theirs.length ? `<div class="srb-strong">${esc(ch?.name || 'Character')}</div>${theirs.map(meterRow).join('')}` : ''}<div class="srb-strong">You</div>${own.map(meterRow).join('')}`
+        : rb.meters.map(meterRow).join('');
 
     const note = noteFor();
     win.body.innerHTML = `
@@ -147,7 +153,7 @@ export function renderPanel() {
         ${isJudging() ? '<div class="srb-hint"><i class="fa-solid fa-spinner fa-spin"></i> Judging the last reply…</div>' : ''}
         ${err ? `<div class="srb-notice srb-warn">The last judgement failed: ${esc(err)}</div>` : ''}
         <div class="srb-meters ${on ? '' : 'srb-off'}">${meters}</div>
-        <div class="srb-status"><span class="srb-hint">Status</span> <span class="srb-strong">${esc(statusLine(rb, at.state))}</span></div>
+        ${statusLine(rb, at.state) ? `<div class="srb-status"><span class="srb-hint">Status</span> <span class="srb-strong">${esc(statusLine(rb, at.state))}</span></div>` : ''}
         <button type="button" class="srb-note-toggle" data-act="note" aria-expanded="${noteOpen}">What the main model gets <span>${noteOpen ? 'Hide' : 'Show'}</span></button>
         ${noteOpen ? `<pre class="srb-note">${esc(on ? (note ? ctx().substituteParams(note) : 'Nothing yet: every meter is still at its starting level, which the character card already covers.') : 'Nothing is sent while the rulebook is off.')}</pre>` : ''}
         <div class="srb-grid">

@@ -1,5 +1,5 @@
 // Judging turns, the note for the main model, and the starting point.
-import { applyTurn, reviseEvents, nextJournal, reviseJournal, composeNote, normalizeState, makeState } from './engine.js';
+import { applyTurn, reviseEvents, nextJournal, reviseJournal, composeNote, normalizeState, makeState, isCounter } from './engine.js';
 import {
     ctx, settings, chatMeta, setChatMeta, chatRulebook, judgeMode, isActive, isReply, isStoryReply, isPendingSwipe,
     getSnap, writeSnap, clearSnap, findSnapBefore, lastReplyBefore, startState, stateAt, snapMatches,
@@ -39,7 +39,7 @@ export function noteFor(upto = ctx().chat.length) {
     if (!at) return '';
     const s = settings().note;
     return composeNote(rb, at.state, startState(rb), at.snap?.journal || [], at.snap?.turn ?? 0, {
-        header: s.header, includeNumbers: s.includeNumbers,
+        header: s.header, userHeader: s.userHeader, includeNumbers: s.includeNumbers,
     });
 }
 
@@ -278,7 +278,7 @@ export async function runAssessment() {
     const attempts = [];
     const model = profileLabel(assessProfileId());
     try {
-        const r = await assess(rb, attempts);
+        const r = withCounters(rb, await assess(rb, attempts));
         status.lastTrace = { kind: 'assessment', at: Date.now(), runs: r.runs, baseline: r.baseline, current: r.current, model, attempts };
         if (settings().assess.confirm) emit('assessed', { baseline: r.baseline, current: r.current });
         else await applyAssessment(r);
@@ -290,6 +290,22 @@ export async function runAssessment() {
         status.assessing = false;
         emit('change');
     }
+}
+
+/**
+ * Adds the counters to an assessment, which doesn't rate them: they keep the amounts they already
+ * have in this chat, or start at the rulebook's amount.
+ */
+function withCounters(rb, r) {
+    const start = chatMeta()?.start?.values;
+    const now = stateAt(rb)?.state.values;
+    const baseline = { ...r.baseline }, current = r.current ? { ...r.current } : null;
+    for (const m of rb.meters.filter(isCounter)) {
+        const from = Number(start?.[m.id] ?? m.start);
+        baseline[m.id] = { value: from, reason: '' };
+        if (current) current[m.id] = { value: Number(now?.[m.id] ?? from), reason: '' };
+    }
+    return { ...r, baseline, current };
 }
 
 const splitValues = (rb, values) => {

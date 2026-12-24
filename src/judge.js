@@ -1,5 +1,5 @@
 // Builds the judge's and the assessor's prompts, calls the model and parses the answers.
-import { SEVERITIES, extractJson, cleanVerdict, cleanAssessment, fmtValue } from './engine.js';
+import { SEVERITIES, extractJson, cleanVerdict, cleanAssessment, fmtValue, counterText, isCounter, isUserMeter, eventMeters } from './engine.js';
 import { ctx, settings, isStoryReply, currentCharacter } from './state.js';
 
 const sub = (text) => ctx().substituteParams(String(text ?? ''));
@@ -90,17 +90,27 @@ function history(index, limit) {
 // ---------- the judge ----------
 
 function stateText(rb, state, journal, turn) {
-    const levels = rb.meters.map(m => {
+    const row = (m) => {
         if (m.gate && !state.unlocked[m.id]) return `${m.label}: locked (opens when ${rb.meters.find(x => x.id === m.gate.meter)?.label || m.gate.meter} reaches ${m.gate.min})`;
-        return `${m.label}${m.description ? ` (${sub(m.description)})` : ''}: ${state.levels[m.id]} (${fmtValue(m, state.values[m.id])})`;
-    }).join('\n');
+        return `${m.label}${m.description ? ` (${sub(m.description)})` : ''}: ${isCounter(m)
+            ? `${counterText(m, state.values[m.id])}${state.levels[m.id] ? ` (${state.levels[m.id]})` : ''}`
+            : `${state.levels[m.id]} (${fmtValue(m, state.values[m.id])})`}`;
+    };
+    const own = rb.meters.filter(isUserMeter);
+    const levels = `${rb.meters.filter(m => !isUserMeter(m)).map(row).join('\n') || '- None.'}${own.length ? `\n\n${names().user}'s stats:\n${own.map(row).join('\n')}` : ''}`;
     const recent = (journal || []).slice(-6).map(j => `- Turn ${j.turn} (${j.severity}): ${j.reason || j.type}`).join('\n');
     return `Current levels, ${turn ? `after turn ${turn}` : 'at the start'}:\n${levels}\n\nRecent major events:\n${recent || '- None yet.'}`;
 }
 
 function systemPrompt(rb) {
     const n = names();
-    const events = Object.entries(rb.events).map(([k, e]) => `- ${k}${e.always ? ' (always counts, even when expected)' : ''}: ${sub(e.description)}`).join('\n');
+    // Only a rulebook with counters or meters of the user's own gets the extra marks and rules below.
+    const meter = (id) => rb.meters.find(m => m.id === id);
+    const changes = (k, test) => eventMeters(rb, k).some(id => test(meter(id)));
+    const events = Object.entries(rb.events).map(([k, e]) => `- ${k}${e.always || changes(k, isCounter) ? ' (always counts, even when expected)' : ''}${changes(k, isUserMeter) ? ` (${n.user}'s stats)` : ''}: ${sub(e.description)}`).join('\n');
+    const userRules = rb.meters.some(isUserMeter) ? `
+- Events marked "${n.user}'s stats" are facts about ${n.user}, not about the relationship. Score them whether or not ${n.char} notices, and rate them by how much they affect ${n.user}, following the event's description.
+- For those events, what ${n.user} chooses to do (spending, giving, using something, resting) still counts only when ${n.user}'s own message does it. What happens to ${n.user} (being hurt, healed, paid or robbed by someone or something else) counts from either message, ${n.char}'s reply included.` : '';
     return `You are the referee for an ongoing roleplay between ${n.char} (the character) and ${n.user} (the user). You never write story text. You read the latest exchange and report which of the listed events happened in it, from ${n.char}'s point of view.
 
 Rules:
@@ -112,7 +122,7 @@ Rules:
 - Check who acts. Each event's description says whether it's something ${n.user} does or something ${n.char} does: pick the event that matches who actually did it in the exchange.
 - Several events can happen in one exchange. List only events that actually happened in the latest exchange: never list an event to say it didn't happen, doesn't apply or doesn't count. If nothing on the list happened, return an empty list.
 - Keep each reason under 8 words: a plain description of what happened.
-- You also get the previous turn's verdict. If the latest exchange changes what the previous turn meant (for example ${n.user} refused, undid or reversed it), cancel or re-rate those events by their index. Only revise when the meaning clearly changed.
+- You also get the previous turn's verdict. If the latest exchange changes what the previous turn meant (for example ${n.user} refused, undid or reversed it), cancel or re-rate those events by their index. Only revise when the meaning clearly changed.${userRules}
 
 Severity:
 - trivial: barely matters; ${n.char} would forget it by tomorrow.
@@ -179,15 +189,18 @@ export function hasStory() {
     return ctx().chat.some(m => m.is_user && !m.is_system);
 }
 
+/** The meters the assessment rates: counters start at an amount set in the rulebook or by the user. */
+const rated = (rb) => rb.meters.filter(m => !isCounter(m));
+
 function meterList(rb) {
-    return rb.meters.map(m => {
-        const head = `- ${m.id} (${m.label}, ${m.min} to ${m.max})${m.description ? `: ${sub(m.description)}` : ''}`;
+    return rated(rb).map(m => {
+        const head = `- ${m.id} (${m.label}, ${m.min} to ${m.max}${isUserMeter(m) ? `; about ${names().user}, not ${names().char}` : ''})${m.description ? `: ${sub(m.description)}` : ''}`;
         const lv = m.levels.map(l => `  - ${l.name}, from ${fmtValue(m, l.from)}${l.instruction ? `: ${sub(l.instruction)}` : ''}`).join('\n');
         return `${head}\n  Levels:\n${lv}`;
     }).join('\n');
 }
 
-const jsonShape = (rb) => `{"meters": {${rb.meters.map(m => `"${m.id}": {"reason": "<15 words>", "value": <number>}`).join(', ')}}}`;
+const jsonShape = (rb) => `{"meters": {${rated(rb).map(m => `"${m.id}": {"reason": "<15 words>", "value": <number>}`).join(', ')}}}`;
 
 /**
  * Messages for one assessment run.
@@ -228,7 +241,7 @@ ${jsonShape(rb)}`;
     if (baseline) {
         const lore = await lorebookText(s.judge.lorebook);
         if (lore) parts.push(`Lorebook entries:\n${lore}`);
-        parts.push(`Where the meters stood at the start, as the sheet describes ${n.char}:\n${rb.meters.map(m => `- ${m.id}: ${baseline[m.id]?.value ?? m.start}${baseline[m.id]?.reason ? ` (${baseline[m.id].reason})` : ''}`).join('\n')}`);
+        parts.push(`Where the meters stood at the start, as the sheet describes ${n.char}:\n${rated(rb).map(m => `- ${m.id}: ${baseline[m.id]?.value ?? m.start}${baseline[m.id]?.reason ? ` (${baseline[m.id].reason})` : ''}`).join('\n')}`);
         parts.push(`The story so far:\n${history(ctx().chat.length, Number(s.judge.historyLimit) || 60)}`);
     }
     return [
@@ -356,6 +369,7 @@ export function assessProfileId() {
 }
 
 export async function assess(rb, log = []) {
+    if (!rated(rb).length) return { baseline: {}, current: null, runs: [] }; // only counters: nothing to rate
     const s = settings();
     const profileId = assessProfileId();
     const opts = { maxTokens: s.judge.maxTokens, temperature: 0.3, reasoning: s.judge.reasoning, log };

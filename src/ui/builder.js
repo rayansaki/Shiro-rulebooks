@@ -1,6 +1,6 @@
 // The rulebook builder: a floating window for making, editing, importing and exporting rulebooks.
 // Edits go to a working copy (a draft) per rulebook; Save checks it and writes it to the library.
-import { validateRulebook, SEVERITIES } from '../engine.js';
+import { validateRulebook, SEVERITIES, isCounter, isUserMeter } from '../engine.js';
 import { ctx, settings, saveSettings, newRulebookId } from '../state.js';
 import { FloatingWindow, esc } from './window.js';
 
@@ -39,6 +39,9 @@ export function normalize(draft) {
         if (m.gate) m.gate = { meter: m.gate.meter, min: num(m.gate.min) ?? 0 };
         if (!m.transient) delete m.transient;
         if (!m.displayOnly) delete m.displayOnly;
+        if (m.type === 'scale') delete m.type;
+        if (m.owner === 'char') delete m.owner;
+        if (!m.showMax) delete m.showMax;
         if (!String(m.description || '').trim()) delete m.description;
         for (const l of m.levels || []) { l.from = num(l.from) ?? 0; if (!l.status) delete l.status; }
         (m.levels || []).sort((a, b) => a.from - b.from);
@@ -264,10 +267,11 @@ function renderNav() {
     win.body.querySelector('[data-role="mcount"]').textContent = (r.meters || []).length;
     win.body.querySelector('[data-role="meters"]').innerHTML = (r.meters || []).map(m => {
         const lo = num(m.min);
-        const bits = [lo !== null && lo < 0 ? `Two-sided ${str(m.min)} to ${str(m.max)}` : `${str(m.min)} to ${str(m.max)}`, `${(m.levels || []).length} levels`];
+        const bits = [lo !== null && lo < 0 ? `Two-sided ${str(m.min)} to ${str(m.max)}` : `${str(m.min)} to ${str(m.max)}`, ...(isCounter(m) ? ['exact amount'] : []), ...(isCounter(m) && !m.levels?.length ? [] : [`${(m.levels || []).length} levels`])];
+        if (isUserMeter(m)) bits.push('yours');
         if (m.gate) bits.push(`locked until ${labelOf(m.gate.meter)} ${str(m.gate.min)}`);
         if (m.fade) bits.push('drifts');
-        if (m.transient) bits.push('fast');
+        if (m.transient && !isCounter(m)) bits.push('fast');
         if (m.displayOnly) bits.push('display only');
         return navItem('sel-meter', m.id, sel.kind === 'meter' && sel.id === m.id, m.label || m.id, bits.join(' · '), m.color || '#888');
     }).join('') || '<div class="srb-hint">No meters yet.</div>';
@@ -371,6 +375,7 @@ function meterPage(m) {
     const gates = (r.meters || []).filter(x => x.gate?.meter === m.id).map(x => x.label || x.id);
     const limits = { ...DEFAULT_LIMITS, ...(r.limits || {}) };
     const P = `meter.${m.id}`;
+    const counter = isCounter(m);
     return `<section class="srb-b-card">
         <div class="srb-row srb-between"><h3 class="srb-b-h"><span class="srb-b-dot" style="background:${esc(m.color || '#888')}"></span><span data-live="title">${esc(m.label || m.id)}</span></h3>
             <button type="button" class="menu_button srb-danger" data-act="delete-meter">Delete meter</button></div>
@@ -380,10 +385,15 @@ function meterPage(m) {
             ${field('Colour', `<input type="color" class="srb-b-color" data-bind="${esc(P)}.color" value="${esc(m.color || '#888888')}">`)}
             ${field('Lowest value', input(`${P}.min`, m.min, 'inputmode="numeric"'))}
             ${field('Highest value', input(`${P}.max`, m.max, 'inputmode="numeric"'))}
-            ${field('Fallback start', input(`${P}.start`, m.start, 'inputmode="numeric"'))}
+            ${field(counter ? 'Starting amount' : 'Fallback start', input(`${P}.start`, m.start, 'inputmode="numeric"'))}
         </div>
-        ${field('What it measures (optional; the judge and the assessment see this, the main model doesn\'t)', input(`${P}.description`, m.description, 'placeholder="e.g. Who leads in sex and intimacy. Everyday decisions don\'t count."'))}
-        <div class="srb-hint">${lo !== null && lo < 0 ? 'Two-sided: the negative end means the opposite of the positive one.' : 'One-sided: it measures how much, from none upwards.'} Each chat's real starting point comes from the assessment; the fallback is used only when there isn't one.</div>
+        <div class="srb-b-grid2">
+            ${field('Type', select(`${P}.type`, m.type || 'scale', [['scale', 'Feeling (a scale with levels)'], ['counter', 'Exact amount (health, gold, stamina)']]))}
+            ${field('Belongs to', select(`${P}.owner`, m.owner || 'char', [['char', 'The character'], ['user', 'You']]))}
+        </div>
+        ${counter ? check(`${P}.showMax`, !!m.showMax, 'Show the maximum', 'Written as "45 of 100" instead of just "45". For amounts with a real limit, like health.') : ''}
+        ${field(counter ? 'What it measures (optional; the judge sees this, the main model doesn\'t)' : 'What it measures (optional; the judge and the assessment see this, the main model doesn\'t)', input(`${P}.description`, m.description, 'placeholder="e.g. Who leads in sex and intimacy. Everyday decisions don\'t count."'))}
+        <div class="srb-hint">${counter ? 'Whole numbers only. Events change it by exactly the amount you set. It isn\'t part of the assessment: a chat starts at the starting amount, and you can change it in the starting-point dialog.' : `${lo !== null && lo < 0 ? 'Two-sided: the negative end means the opposite of the positive one.' : 'One-sided: it measures how much, from none upwards.'} Each chat's real starting point comes from the assessment; the fallback is used only when there isn't one.`}</div>
         <div data-live="bar">${barHtml(m)}</div>
 
         <h4>Behaviour</h4>
@@ -392,22 +402,22 @@ function meterPage(m) {
             ${m.gate ? `${field('reaches at least', input(`${P}.gate.min`, m.gate.min, 'inputmode="numeric"'), 'srb-b-narrow')}<span class="srb-hint">Once open, it stays open.</span>` : ''}
         </div>
         <div class="srb-b-box">
-            ${check(`${P}.fade`, !!m.fade, 'Drifts back on its own when nothing touches it')}
+            ${check(`${P}.fade`, !!m.fade, counter ? 'Recovers or drains on its own when nothing touches it' : 'Drifts back on its own when nothing touches it')}
             ${m.fade ? `<div class="srb-row srb-b-fade">
                 ${field('After this many quiet turns', input(`${P}.fade.after`, m.fade.after ?? 0, 'inputmode="numeric"'), 'srb-b-narrow')}
                 ${field('it moves by', input(`${P}.fade.amount`, m.fade.amount, 'inputmode="numeric"'), 'srb-b-narrow')}
                 ${field('each turn, towards', input(`${P}.fade.to`, m.fade.to, 'inputmode="numeric"'), 'srb-b-narrow')}
             </div><div class="srb-hint" data-live="fade">${esc(fadeSentence(m))}</div>` : ''}
         </div>
-        ${check(`${P}.transient`, !!m.transient, 'Fast meter', 'Always described in the note, even at its starting level. For in-the-moment states the card can\'t cover.')}
+        ${counter ? '' : check(`${P}.transient`, !!m.transient, 'Fast meter', 'Always described in the note, even at its starting level. For in-the-moment states the card can\'t cover.')}
         ${check(`${P}.displayOnly`, !!m.displayOnly, 'Display only', 'Scored and shown in the extension, but never sent to the main model: no line in the note at any level. Events still change it, and its events can still go in the journal.')}
-        <div class="srb-b-sub">Limits for this meter only <span class="srb-hint">(leave blank to use the rulebook's)</span></div>
+        ${counter ? '' : `<div class="srb-b-sub">Limits for this meter only <span class="srb-hint">(leave blank to use the rulebook's)</span></div>
         <div class="srb-b-grid3">
             ${[['gainCap', 'Most gained per turn'], ['levelMargin', 'Level margin'], ['softZone', 'Slow-down band (0 to 1)']].map(([k, l]) => field(l, input(`${P}.${k}`, m[k], `inputmode="decimal" placeholder="Rulebook: ${esc(str(limits[k]))}"`))).join('')}
-        </div>
+        </div>`}
 
         <div class="srb-row srb-between srb-b-levelhead"><h4>Levels</h4><button type="button" class="menu_button" data-act="add-level">Add level</button></div>
-        <div class="srb-hint">${m.displayOnly ? 'This meter is display only, so these instructions are never sent. They\'re kept in case you turn it back on.' : `The instruction is what the main model is told while the meter sits in that level. ${esc(TOKENS)} An empty instruction sends nothing for that level.`}</div>
+        <div class="srb-hint">${m.displayOnly ? 'This meter is display only, so these instructions are never sent. They\'re kept in case you turn it back on.' : `The instruction is what the main model is told while the meter sits in that level. ${esc(TOKENS)} ${counter ? 'Levels are optional here: the amount is always sent, and a level adds its name and instruction (for example, what happens at 0).' : 'An empty instruction sends nothing for that level.'}`}</div>
         ${(m.levels || []).map((l, i) => `<div class="srb-b-level">
             <div class="srb-b-levelside">
                 ${field('From', input(`${P}.level.${i}.from`, l.from, 'inputmode="numeric"'), 'srb-b-from')}
@@ -527,10 +537,14 @@ function apply(bind, el) {
             return false;
         }
         if (k === 'fade') {
-            if (parts.length === 3) { if (v) m.fade = { amount: 10, to: num(m.min) ?? 0, after: 3 }; else delete m.fade; return true; }
+            if (parts.length === 3) { if (v) m.fade = { amount: 10, to: num(m.min) ?? 0, after: 3 }; else delete m.fade;
+                if (v && isCounter(m)) m.fade = { amount: 10, to: num(m.max) ?? 100, after: 0 }; return true; }
             if (m.fade) m.fade[parts[3]] = v;
             return false;
         }
+        if (k === 'type') { if (v === 'counter') m.type = v; else { delete m.type; delete m.showMax; } return true; }
+        if (k === 'owner') { if (v === 'user') m.owner = v; else delete m.owner; return true; }
+        if (k === 'showMax') { if (v) m.showMax = true; else delete m.showMax; return false; }
         if (k === 'transient') { if (v) m.transient = true; else delete m.transient; return false; }
         if (k === 'displayOnly') { if (v) m.displayOnly = true; else delete m.displayOnly; return true; }
         if (k === 'level') { const l = m.levels?.[Number(parts[3])]; if (l) l[parts[4]] = v; return false; }
@@ -658,7 +672,7 @@ async function onClick(e) {
         const m = meterById(sel.id), { hi, froms, lo } = levelInfo(m);
         const top = froms.length ? froms[froms.length - 1] : (lo ?? 0);
         markDirty();
-        m.levels = [...(m.levels || []), { from: hi !== null ? Math.round(top + (hi - top) / 2) : top + 10, name: 'New level', status: '', instruction: '' }];
+        m.levels = [...(m.levels || []), { from: !froms.length ? (lo ?? 0) : hi !== null ? Math.round(top + (hi - top) / 2) : top + 10, name: 'New level', status: '', instruction: '' }];
     }
     else if (act === 'remove-level') { markDirty(); meterById(sel.id).levels.splice(Number(b.dataset.i), 1); }
     else if (act === 'json-copy') {

@@ -56,6 +56,7 @@ function bind() {
     bindCheck('srb_assess_history', () => s.assess.readHistory, v => { s.assess.readHistory = v; });
     bindValue('srb_depth', () => s.note.depth, v => { s.note.depth = Math.max(0, v || 0); }, { number: true });
     bindValue('srb_header', () => s.note.header, v => { s.note.header = v.trim() ? v : DEFAULT_SETTINGS.note.header; });
+    bindValue('srb_user_header', () => s.note.userHeader, v => { s.note.userHeader = v.trim() ? v : DEFAULT_SETTINGS.note.userHeader; });
     bindCheck('srb_numbers', () => s.note.includeNumbers, v => { s.note.includeNumbers = v; });
 
     $id('srb_judge_profile').addEventListener('change', (e) => { s.judge.profileId = e.target.value; saveSettings(); hooks.changed(); });

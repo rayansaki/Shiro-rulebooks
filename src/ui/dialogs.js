@@ -1,5 +1,5 @@
 // Starting-point dialog and trace window. All are movable and resizable.
-import { fmtValue } from '../engine.js';
+import { isCounter, isUserMeter } from '../engine.js';
 import { ctx, settings, chatRulebook, currentCharacter } from '../state.js';
 import { status, applyValues, applyAssessment, runAssessment, dialogValues } from '../controller.js';
 import { FloatingWindow, esc } from './window.js';
@@ -34,6 +34,13 @@ export function createStartDialog() {
 }
 
 function slider(m, col, v) {
+    if (isCounter(m)) {
+        return `<div class="srb-start-cell">
+        <div class="srb-meter-top"><span class="srb-label">Amount</span>
+            <input type="number" class="text_pole srb-num srb-num-wide" min="${m.min}" max="${m.max}" step="1" value="${Math.round(v.value)}" data-meter="${esc(m.id)}" data-col="${col}" aria-label="${esc(m.label)} amount"></div>
+        <div class="srb-hint">Exact amount, set by you (${m.min.toLocaleString('en-US')} to ${m.max.toLocaleString('en-US')}).</div>
+    </div>`;
+    }
     return `<div class="srb-start-cell">
         <div class="srb-meter-top"><span class="srb-label">${col === 'current' ? 'Now' : col === 'baseline' ? 'Card' : 'Value'}</span>
             <input type="number" class="text_pole srb-num" min="${m.min}" max="${m.max}" step="1" value="${Math.round(v.value)}" data-meter="${esc(m.id)}" data-col="${col}" aria-label="${esc(m.label)} ${col}"></div>
@@ -67,10 +74,12 @@ export function openStartDialog({ baseline = null, current = null, fresh = false
         <div class="srb-hint">${intro}</div>
         <div data-role="busy" class="srb-hint" hidden><i class="fa-solid fa-spinner fa-spin"></i> Reassessing…</div>
         ${rb.meters.map(m => {
-            const cols = startState.mode === 'adjust' ? ['values'] : two ? ['baseline', 'current'] : ['baseline'];
-            for (const col of cols) startState[col][m.id] = startState[col][m.id] || { value: m.start, reason: '' };
+            const both = startState.mode === 'adjust' ? ['values'] : two ? ['baseline', 'current'] : ['baseline'];
+            for (const col of both) startState[col][m.id] = startState[col][m.id] || { value: m.start, reason: '' };
+            // A counter has no "card" value to compare with: only its amount now.
+            const cols = isCounter(m) ? both.slice(-1) : both;
             return `<div class="srb-start-row">
-                <div class="srb-strong">${esc(m.label)}</div>
+                <div class="srb-strong">${esc(m.label)}${isUserMeter(m) ? ' <span class="srb-muted">(you)</span>' : ''}</div>
                 <div class="${cols.length > 1 ? 'srb-start-cols' : ''}">${cols.map(col => slider(m, col, startState[col][m.id])).join('')}</div>
             </div>`;
         }).join('')}

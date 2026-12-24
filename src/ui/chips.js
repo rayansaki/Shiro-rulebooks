@@ -12,7 +12,7 @@ const words = (id) => { const s = String(id || '').replace(/_/g, ' ').trim(); re
 /** A change for a chip: whole numbers from 1 up, one decimal below 1 (so +0.4 doesn't read as +0). */
 function amount(d) {
     const a = Math.abs(d);
-    if (a >= 1) return String(Math.round(a));
+    if (a >= 1) return Math.round(a).toLocaleString('en-US');
     return a < 0.05 ? '<0.1' : a.toFixed(1);
 }
 
@@ -20,7 +20,7 @@ function deltaText(rb, deltas, sets = {}) {
     const parts = Object.entries(deltas || {}).filter(([id, d]) => d && !(id in sets)).map(([id, d]) => {
         return `${labelOf(rb, id)} ${d > 0 ? '+' : '−'}${amount(d)}`;
     });
-    for (const [id, v] of Object.entries(sets || {})) parts.push(`${labelOf(rb, id)} → ${Math.round(v)}`);
+    for (const [id, v] of Object.entries(sets || {})) parts.push(`${labelOf(rb, id)} → ${Math.round(v).toLocaleString('en-US')}`);
     return parts.join(', ') || 'no change';
 }
 

@@ -4,6 +4,10 @@
   "type": "module",
   "description": "Slow-burn relationship meters for SillyTavern, scored by a separate judge model.",
   "scripts": {
-    "test": "node --test test/engine.test.mjs"
+    "test": "node --test test/engine.test.mjs",
+    "smoke": "node --test test/smoke/smoke.test.mjs"
+  },
+  "devDependencies": {
+    "jsdom": "^26.0.0"
   }
 }
